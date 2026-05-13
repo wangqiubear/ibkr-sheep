@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+.vite/
+.cache/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Local databases and runtime data
+database/local/**
+!database/local/.gitignore
+
+# Project docs that should stay local only
+docs/01-requirements-design.md
+docs/02-development-testing.md
+docs/03-iteration-maintenance.md
+
+# Private local data. Never commit contents.
+private/**
+!private/README.md
+!private/**/
+!private/**/.gitignore
+
+# Logs, backups, snapshots
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.backup
+*.bak
+*.snapshot
+/logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
