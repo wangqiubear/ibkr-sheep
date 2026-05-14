@@ -21,11 +21,6 @@ build/
 database/local/**
 !database/local/.gitignore
 
-# Project docs that should stay local only
-docs/01-requirements-design.md
-docs/02-development-testing.md
-docs/03-iteration-maintenance.md
-
 # Private local data. Never commit contents.
 private/**
 !private/README.md
