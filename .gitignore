@@ -27,6 +27,9 @@ private/**
 !private/**/
 !private/**/.gitignore
 
+# Local project documentation. Keep docs out of Git.
+docs/**
+
 # Logs, backups, snapshots
 *.log
 *.sqlite
