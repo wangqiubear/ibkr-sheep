@@ -307,12 +307,108 @@ h2 {
   font-size: 18px;
 }
 
+.watchlistTable {
+  display: grid;
+  gap: 0;
+}
+
+.addWatchRow {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.addWatchRow input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 10px;
+  padding: 9px 11px;
+  outline: none;
+  background: #f9f9fb;
+  font-size: 14px;
+}
+
+.addWatchRow input:focus {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.1);
+}
+
+.primaryButton.small {
+  padding: 9px 16px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.removeBtn {
+  border: 0;
+  padding: 4px 8px;
+  color: #8e8e93;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 160ms ease, background 160ms ease;
+}
+
+.removeBtn:hover {
+  color: #ff3b30;
+  background: rgba(255, 59, 48, 0.08);
+}
+
+.watchlistHead,
+.watchlistRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 0.9fr 0.6fr 0.9fr 0.9fr 36px;
+  gap: 10px;
+  align-items: center;
+}
+
+.watchlistHead {
+  padding: 0 4px 8px;
+  color: #6e6e73;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.watchlistRow {
+  padding: 12px 4px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+  transition: background 160ms ease;
+}
+
+.watchlistRow:hover {
+  background: rgba(0, 122, 255, 0.04);
+}
+
+.watchlistRow strong {
+  color: #1d1d1f;
+  font-size: 15px;
+}
+
+.watchlistRow span {
+  color: #3a3a3c;
+  font-size: 13px;
+}
+
 .watchlistList {
   display: grid;
   gap: 10px;
 }
 
-.watchlistItem {
+.watchlistHead {
+	    display: none;
+	  }
+
+	  .watchlistRow {
+	    grid-template-columns: repeat(2, minmax(0, 1fr));
+	    gap: 6px 10px;
+	    padding: 12px 0;
+	  }
+
+	  .watchlistItem {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto 18px;
   align-items: center;
@@ -409,7 +505,7 @@ h2 {
 .holdingsHead,
 .holdingsRow {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) 0.6fr 0.9fr 0.9fr 0.7fr;
+  grid-template-columns: minmax(0, 1fr) 0.5fr 0.7fr 0.8fr 0.8fr 0.8fr;
   gap: 10px;
   align-items: center;
 }
@@ -749,7 +845,20 @@ th {
     display: grid;
   }
 
-  .watchlistItem {
+t  .addWatchRow {
+	    flex-direction: column;
+	  }
+  .watchlistHead {
+	    display: none;
+	  }
+
+	  .watchlistRow {
+	    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+	    gap: 6px 10px;
+	    padding: 12px 0;
+	  }
+
+	  .watchlistItem {
     grid-template-columns: 36px minmax(0, 1fr);
   }
 
