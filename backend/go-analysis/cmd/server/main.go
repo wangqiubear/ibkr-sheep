@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ibkr-sheep/go-analysis/internal/candles"
+	"ibkr-sheep/go-analysis/internal/positions"
 )
 
 func main() {
@@ -36,6 +37,22 @@ func main() {
 		}
 
 		result := candles.Aggregate(req)
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": result})
+	})
+
+	mux.HandleFunc("/api/analysis/positions/pnl", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, errorBody("METHOD_NOT_ALLOWED", "只支持 POST。"))
+			return
+		}
+
+		var req positions.EnrichRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody("BAD_REQUEST", "请求体不是合法 JSON。"))
+			return
+		}
+
+		result := positions.Enrich(req)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": result})
 	})
 
