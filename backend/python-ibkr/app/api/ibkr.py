@@ -1,19 +1,28 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter
 
+from app.core.config import settings
 from app.core.responses import ok
 from app.models.schemas import IbkrStatus
-from app.services import mock_data
+from app.services.ibkr_client import ibkr_client
 
 router = APIRouter()
 
 
 @router.get("/status")
 def status() -> dict:
-    return ok(IbkrStatus(**mock_data.ibkr_status()))
+    auth = ibkr_client.check_auth_status()
+    return ok(IbkrStatus(
+        environment=settings.ibkr_env,
+        connected=auth["reachable"] and auth["connected"],
+        authenticated=auth["authenticated"],
+        message=auth["message"],
+        login_url=auth.get("login_url", ""),
+        updated_at=datetime.now(tz=UTC),
+    ))
 
 
 @router.post("/reconnect")
 def reconnect() -> dict:
-    # 真实重连逻辑由后续 IBKR adapter 完成；当前只保留接口。
     return ok({"requested": True, "message": "Reconnect placeholder accepted."})
-

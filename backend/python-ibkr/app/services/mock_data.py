@@ -66,18 +66,31 @@ def positions(account_id: str = "DU0000000") -> list[dict]:
 
 
 def quote(contract_id: str, symbol: str) -> dict:
+    symbol = symbol.upper()
+    price_map = {
+        "WDC": Decimal("66.42"),
+        "IREN": Decimal("11.87"),
+        "MSTR": Decimal("403.18"),
+    }
+    last_price = price_map.get(symbol, Decimal("191.12"))
+    bid_price = last_price - Decimal("0.02")
+    ask_price = last_price + Decimal("0.02")
+    open_price = last_price - Decimal("1.10")
+    high_price = last_price + Decimal("1.48")
+    low_price = last_price - Decimal("1.72")
+    previous_close = last_price - Decimal("0.86")
     return {
         "contract_id": contract_id,
-        "symbol": symbol.upper(),
-        "last_price": Decimal("191.12"),
-        "bid_price": Decimal("191.10"),
-        "ask_price": Decimal("191.14"),
-        "open_price": Decimal("189.20"),
-        "high_price": Decimal("192.30"),
-        "low_price": Decimal("188.90"),
-        "previous_close": Decimal("188.85"),
-        "change_percent": Decimal("1.20"),
-        "volume": 73210000,
+        "symbol": symbol,
+        "last_price": last_price,
+        "bid_price": bid_price,
+        "ask_price": ask_price,
+        "open_price": open_price,
+        "high_price": high_price,
+        "low_price": low_price,
+        "previous_close": previous_close,
+        "change_percent": ((last_price - previous_close) / previous_close * Decimal("100")).quantize(Decimal("0.01")),
+        "volume": 73210000 if symbol == "MSTR" else 18200000 if symbol == "WDC" else 12800000,
         "source_updated_at": now(),
     }
 
@@ -117,4 +130,3 @@ def orders(account_id: str = "DU0000000") -> list[dict]:
             "updated_at": now(),
         }
     ]
-

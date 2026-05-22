@@ -10,6 +10,7 @@ class IbkrStatus(BaseModel):
     connected: bool
     authenticated: bool
     message: str
+    login_url: str = ""
     updated_at: datetime
 
 

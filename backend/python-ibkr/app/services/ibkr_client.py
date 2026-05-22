@@ -1,0 +1,588 @@
+from __future__ import annotations
+
+import logging
+import ssl
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from functools import wraps
+from typing import Any, Callable
+
+import httpx
+
+from app.core.config import settings
+from app.services.gateway_manager import gateway_manager
+
+logger = logging.getLogger(__name__)
+
+
+def _retry_on_transient(
+    max_retries: int = 3,
+    backoff_base: float = 1.0,
+):
+    """对瞬态网络错误进行有限重试，不重试 4xx/5xx 业务错误。"""
+    def decorator(func: Callable):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            last_exc: Exception | None = None
+            for attempt in range(max_retries + 1):
+                try:
+                    return func(*args, **kwargs)
+                except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError) as exc:
+                    last_exc = exc
+                    if attempt < max_retries:
+                        wait = backoff_base * (2 ** attempt)
+                        logger.debug("Transient error on %s (attempt %d/%d), retrying in %.1fs: %s",
+                                     func.__name__, attempt + 1, max_retries, wait, exc)
+                        time.sleep(wait)
+                    else:
+                        raise
+            raise last_exc  # type: ignore[misc]
+        return wrapper
+    return decorator
+
+
+@dataclass(frozen=True)
+class HistoryWindow:
+    period: str
+    bar: str
+
+
+def _normalize_base_url(base_url: str) -> str:
+    return base_url.rstrip("/")
+
+
+def _should_disable_ssl_verify(base_url: str) -> bool:
+    lowered = base_url.lower()
+    return "localhost" in lowered or "127.0.0.1" in lowered or "::1" in lowered
+
+
+def _to_decimal(value: Any) -> Decimal:
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _to_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if value is None:
+        return datetime.now(tz=UTC)
+
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if seconds > 10**12:
+            seconds /= 1000.0
+        elif seconds > 10**11:
+            seconds /= 1000.0
+        return datetime.fromtimestamp(seconds, tz=UTC)
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return datetime.now(tz=UTC)
+        if text.isdigit():
+            return _to_datetime(int(text))
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.now(tz=UTC)
+
+    return datetime.now(tz=UTC)
+
+
+def _extract_rows(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [row for row in payload if isinstance(row, dict)]
+
+    if isinstance(payload, dict):
+        for key in ("data", "bars", "results", "candles", "history"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [row for row in value if isinstance(row, dict)]
+
+        if any(key in payload for key in ("o", "h", "l", "c", "t")):
+            return [payload]
+
+    raise ValueError("Unexpected IBKR history payload shape.")
+
+
+def _resolve_history_window(timeframe: str, period: str | None, bar: str | None) -> HistoryWindow:
+    if period and bar:
+        return HistoryWindow(period=period, bar=bar)
+
+    normalized = timeframe.lower()
+    if normalized in {"1d", "day", "intraday"}:
+        return HistoryWindow(period="1d", bar="30min")
+    if normalized in {"1w", "week"}:
+        return HistoryWindow(period="1w", bar="1d")
+    if normalized in {"1m", "month"}:
+        return HistoryWindow(period="1m", bar="1d")
+
+    return HistoryWindow(period="1m", bar="1d")
+
+
+def _build_http_client() -> httpx.Client:
+    base_url = _normalize_base_url(settings.ibkr_api_base_url)
+    verify = not _should_disable_ssl_verify(base_url)
+    limits = httpx.Limits(max_keepalive_connections=2, max_connections=10)
+    if not verify:
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ssl_context.check_hostname = False
+        ssl_context.verify_mode = ssl.CERT_NONE
+        ssl_context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        ssl_context.maximum_version = ssl.TLSVersion.MAXIMUM_SUPPORTED
+        verify = ssl_context  # type: ignore[assignment]
+    return httpx.Client(
+        base_url=base_url,
+        timeout=settings.ibkr_api_timeout_seconds,
+        verify=verify,
+        follow_redirects=False,
+        http2=False,
+        limits=limits,
+    )
+
+
+class IBKRClient:
+    def __init__(self) -> None:
+        self._client: httpx.Client | None = None
+
+    def _available(self) -> bool:
+        return bool(settings.ibkr_api_base_url.strip())
+
+    def _get_client(self) -> httpx.Client:
+        if self._client is None:
+            self._client = _build_http_client()
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def _extract_amount(self, value: Any) -> Decimal:
+        """IBKR 可能返回裸数字或 {amount, currency} 对象。"""
+        if value is None:
+            return Decimal("0")
+        if isinstance(value, (int, float, Decimal)):
+            return Decimal(str(value))
+        if isinstance(value, dict):
+            return _to_decimal(value.get("amount", value.get("value", 0)))
+        return _to_decimal(value)
+
+    def check_auth_status(self) -> dict[str, Any]:
+        """探测 Gateway 连通性与 IBKR 认证状态。
+
+        返回统一结构，login_url 字段指引用户在浏览器完成 IBKR 登录。
+        """
+        login_url = gateway_manager.login_url
+
+        if not self._available():
+            return {
+                "reachable": False,
+                "authenticated": False,
+                "connected": False,
+                "login_url": login_url,
+                "message": "IBKR Gateway URL 未配置，请在 .env 中设置 IBKR_API_BASE_URL。",
+            }
+
+        client = self._get_client()
+
+        # 1) 先确认 Gateway 进程可达
+        try:
+            probe = client.get("/")
+        except httpx.ConnectError:
+            return {
+                "reachable": False,
+                "authenticated": False,
+                "connected": False,
+                "login_url": login_url,
+                "message": "无法连接 Gateway，请确认 Gateway 已启动。",
+            }
+        except Exception as exc:
+            logger.warning("Gateway probe failed: %s", exc)
+            return {
+                "reachable": False,
+                "authenticated": False,
+                "connected": False,
+                "login_url": login_url,
+                "message": f"Gateway 探测异常: {exc}",
+            }
+
+        # 2) Gateway 可达，检查 IBKR 认证状态
+        try:
+            resp = client.get("/v1/api/iserver/auth/status")
+            if resp.status_code < 400:
+                data = resp.json()
+                authenticated = bool(data.get("authenticated", False))
+                connected = bool(data.get("connected", False))
+                if authenticated:
+                    return {
+                        "reachable": True,
+                        "authenticated": True,
+                        "connected": connected,
+                        "login_url": login_url,
+                        "message": "IBKR 认证已完成，数据接口可用。",
+                    }
+                return {
+                    "reachable": True,
+                    "authenticated": False,
+                    "connected": False,
+                    "login_url": login_url,
+                    "message": f"Gateway 可达，但尚未完成 IBKR 登录。请在浏览器中打开 {login_url} 以完成认证。",
+                }
+        except Exception:
+            pass
+
+        return {
+            "reachable": True,
+            "authenticated": False,
+            "connected": False,
+            "login_url": login_url,
+            "message": f"Gateway 可达，但 IBKR 认证未完成。请在浏览器中打开 {login_url} 完成登录。",
+        }
+
+    def authenticate(self) -> bool:
+        """通过 SSO DHCP 端点在 Gateway 完成程序化认证。
+
+        需要 .env 中配置 IBKR_USERNAME / IBKR_PASSWORD。
+        返回 True 表示认证成功，后续 API 调用将携带已认证会话。
+        """
+        if not self._available():
+            return False
+
+        username = settings.ibkr_username.strip()
+        password = settings.ibkr_password.strip()
+        if not username or not password:
+            logger.info("IBKR_USERNAME / IBKR_PASSWORD 未配置，跳过程序化认证。")
+            return False
+
+        client = self._get_client()
+
+        # 先检查是否已认证
+        try:
+            status_resp = client.get("/v1/api/iserver/auth/status")
+            if status_resp.status_code == 200:
+                data = status_resp.json()
+                if data.get("authenticated"):
+                    logger.info("Gateway 已认证，无需重新登录。")
+                    return True
+        except Exception:
+            pass
+
+        # 通过 SSO DHCP 认证
+        logger.info("正在通过 SSO DHCP 认证 Gateway...")
+        try:
+            resp = client.post(
+                "/v1/api/iserver/auth/ssodh",
+                json={"username": username, "password": password},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("authenticated") or data.get("connected"):
+                    logger.info("SSO DHCP 认证成功。")
+                    return True
+                logger.info("SSO DHCP 返回 200 但未标记为已认证: %s", data)
+            else:
+                logger.warning("SSO DHCP 认证返回 %s: %s", resp.status_code, resp.text[:200])
+        except httpx.ReadTimeout:
+            logger.warning("SSO DHCP 认证超时，请检查网络连接。")
+        except Exception as exc:
+            logger.warning("SSO DHCP 认证异常: %s", exc)
+
+        return False
+
+    @_retry_on_transient()
+    def list_accounts(self) -> list[dict[str, Any]]:
+        """从 IBKR 获取账户列表。"""
+        if not self._available():
+            return []
+
+        resp = self._get_client().get("/v1/api/portfolio/accounts")
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, list):
+            return [
+                {
+                    "account_id": item.get("accountId", item.get("account_id", "")),
+                    "alias": item.get("accountTitle", item.get("alias", "")),
+                }
+                for item in payload
+                if isinstance(item, dict)
+            ]
+        return []
+
+    @_retry_on_transient()
+    def account_summary(self, account_id: str) -> dict[str, Any] | None:
+        """从 IBKR 获取账户摘要。"""
+        if not self._available():
+            return None
+
+        resp = self._get_client().get(f"/v1/api/portfolio/{account_id}/summary")
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            return None
+
+        net_liq = self._extract_amount(data.get("netLiquidation", data.get("net_liquidation")))
+        cash = self._extract_amount(data.get("cashBalance", data.get("cash_balance")))
+        buying_power = self._extract_amount(data.get("buyingPower", data.get("buying_power")))
+        margin = self._extract_amount(data.get("marginUsed", data.get("margin_used")))
+        day_pnl = self._extract_amount(data.get("dayPnl", data.get("day_pnl")))
+        unrealized = self._extract_amount(data.get("unrealizedPnl", data.get("unrealized_pnl")))
+        realized = self._extract_amount(data.get("realizedPnl", data.get("realized_pnl")))
+
+        return {
+            "account_id": account_id,
+            "net_liquidation": net_liq,
+            "cash_balance": cash,
+            "buying_power": buying_power,
+            "margin_used": margin,
+            "day_pnl": day_pnl,
+            "unrealized_pnl": unrealized,
+            "realized_pnl": realized,
+            "currency": data.get("currency", "USD"),
+            "source_updated_at": datetime.now(tz=UTC),
+        }
+
+    @_retry_on_transient()
+    def positions(self, account_id: str) -> list[dict[str, Any]]:
+        """从 IBKR 获取持仓列表。"""
+        if not self._available():
+            return []
+
+        resp = self._get_client().get(f"/v1/api/portfolio/{account_id}/positions/0")
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, list):
+            return []
+
+        results: list[dict[str, Any]] = []
+        ts = datetime.now(tz=UTC)
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            conid = item.get("conid") or item.get("contract_id")
+            if conid is None:
+                continue
+            symbol = item.get("ticker") or item.get("contractDesc") or item.get("symbol", "")
+            quantity = _to_decimal(item.get("position", item.get("quantity", 0)))
+            avg_cost = _to_decimal(item.get("avgCost", item.get("average_cost", 0)))
+            mkt_price = _to_decimal(item.get("mktPrice", item.get("market_price", 0)))
+            mkt_value = _to_decimal(item.get("mktValue", item.get("market_value", 0)))
+            unrealized = _to_decimal(item.get("unrealizedPnl", item.get("unrealized_pnl", 0)))
+            day_pnl = _to_decimal(item.get("dayPnl", item.get("day_pnl", 0)))
+
+            results.append({
+                "account_id": account_id,
+                "contract_id": str(conid),
+                "symbol": str(symbol).upper(),
+                "asset_class": str(item.get("assetClass", "STK")),
+                "quantity": quantity,
+                "average_cost": avg_cost,
+                "market_price": mkt_price,
+                "market_value": mkt_value,
+                "unrealized_pnl": unrealized,
+                "day_pnl": day_pnl,
+                "currency": item.get("currency", "USD"),
+                "source_updated_at": ts,
+            })
+
+        return results
+
+    def search_contracts(self, symbol: str, sec_type: str = "STK") -> list[dict[str, Any]]:
+        if not self._available():
+            return []
+
+        response = self._get_client().get(
+            "/v1/api/iserver/secdef/search",
+            params={"symbol": symbol.upper(), "secType": sec_type},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = _extract_rows(payload)
+
+        results: list[dict[str, Any]] = []
+        for item in rows:
+            conid = item.get("conid") or item.get("contract_id")
+            if conid is None:
+                continue
+            asset_class = item.get("secType") or item.get("assetClass") or sec_type
+            results.append(
+                {
+                    "contract_id": str(conid),
+                    "symbol": item.get("symbol", symbol.upper()),
+                    "asset_class": asset_class,
+                    "exchange": item.get("exchange", "SMART"),
+                    "currency": item.get("currency", "USD"),
+                }
+            )
+
+        return results
+
+    def _ensure_marketdata_ready(self) -> None:
+        if not self._available():
+            return
+
+        client = self._get_client()
+        try:
+            client.get("/v1/api/iserver/accounts").raise_for_status()
+        except Exception:
+            return
+
+    def _snapshot_payload(self, contract_id: str) -> list[dict[str, Any]]:
+        client = self._get_client()
+        response = client.get(
+            "/v1/api/iserver/marketdata/snapshot",
+            params={
+                "conids": contract_id,
+                "fields": "31,84,86,88",
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, list):
+            return [row for row in payload if isinstance(row, dict)]
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, list):
+                return [row for row in data if isinstance(row, dict)]
+            if any(key in payload for key in ("31", "84", "86", "88")):
+                return [payload]
+        return []
+
+    def quote_snapshot(self, contract_id: str, symbol: str) -> dict[str, Any] | None:
+        if not self._available():
+            return None
+
+        self._ensure_marketdata_ready()
+
+        rows = self._snapshot_payload(contract_id)
+        if not rows:
+            rows = self._snapshot_payload(contract_id)
+        if not rows:
+            return None
+
+        item = rows[0]
+        last_price = item.get("31") or item.get("last") or item.get("lastPrice")
+        bid_price = item.get("84") or item.get("bid") or last_price
+        ask_price = item.get("86") or item.get("ask") or last_price
+        volume = item.get("88") or item.get("volume") or 0
+
+        if last_price is None:
+            return None
+
+        last_decimal = _to_decimal(last_price)
+        bid_decimal = _to_decimal(bid_price)
+        ask_decimal = _to_decimal(ask_price)
+        prev_close = item.get("close") or item.get("previousClose") or item.get("prevClose")
+        prev_close_decimal = _to_decimal(prev_close) if prev_close is not None else last_decimal
+
+        return {
+            "contract_id": contract_id,
+            "symbol": symbol.upper(),
+            "last_price": last_decimal,
+            "bid_price": bid_decimal,
+            "ask_price": ask_decimal,
+            "open_price": _to_decimal(item.get("open") or last_decimal),
+            "high_price": _to_decimal(item.get("high") or last_decimal),
+            "low_price": _to_decimal(item.get("low") or last_decimal),
+            "previous_close": prev_close_decimal,
+            "change_percent": (
+                ((last_decimal - prev_close_decimal) / prev_close_decimal) * Decimal("100")
+                if prev_close_decimal
+                else Decimal("0")
+            ),
+            "volume": int(volume or 0),
+            "source_updated_at": _to_datetime(item.get("updated") or item.get("t")),
+        }
+
+    def historical_candles(
+        self,
+        contract_id: str,
+        symbol: str,
+        timeframe: str = "1d",
+        *,
+        exchange: str = "SMART",
+        period: str | None = None,
+        bar: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not self._available():
+            return []
+
+        window = _resolve_history_window(timeframe, period, bar)
+        response = self._get_client().get(
+            "/v1/api/iserver/marketdata/history",
+            params={
+                "conid": contract_id,
+                "exchange": exchange,
+                "period": window.period,
+                "bar": window.bar,
+                "outsideRth": "true",
+                "useRTH": "0",
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = _extract_rows(payload)
+
+        candles: list[dict[str, Any]] = []
+        for item in rows:
+            timestamp = item.get("t") or item.get("time") or item.get("date")
+            candle_time = _to_datetime(timestamp)
+            open_price = item.get("o", item.get("open"))
+            high_price = item.get("h", item.get("high"))
+            low_price = item.get("l", item.get("low"))
+            close_price = item.get("c", item.get("close"))
+
+            if open_price is None or high_price is None or low_price is None or close_price is None:
+                continue
+
+            candles.append(
+                {
+                    "contract_id": contract_id,
+                    "symbol": symbol.upper(),
+                    "timeframe": timeframe,
+                    "open_price": _to_decimal(open_price),
+                    "high_price": _to_decimal(high_price),
+                    "low_price": _to_decimal(low_price),
+                    "close_price": _to_decimal(close_price),
+                    "volume": int(item.get("v", item.get("volume", 0)) or 0),
+                    "candle_time": candle_time,
+                }
+            )
+
+        return candles
+
+
+ibkr_client = IBKRClient()
+
+
+def fallback_history_mock(
+    contract_id: str,
+    symbol: str,
+    timeframe: str,
+) -> list[dict[str, Any]]:
+    base = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows: list[dict[str, Any]] = []
+    price = Decimal("185.00")
+    for index in range(30):
+        open_price = price + Decimal(index) * Decimal("0.45")
+        close_price = open_price + Decimal("0.35")
+        rows.append(
+            {
+                "contract_id": contract_id,
+                "symbol": symbol.upper(),
+                "timeframe": timeframe,
+                "open_price": open_price,
+                "high_price": close_price + Decimal("1.20"),
+                "low_price": open_price - Decimal("0.90"),
+                "close_price": close_price,
+                "volume": 1000000 + index * 12500,
+                "candle_time": base - timedelta(days=29 - index),
+            }
+        )
+    return rows
