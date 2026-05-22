@@ -19,12 +19,7 @@ async def lifespan(app: FastAPI):
             ready = gateway_manager.wait_ready()
             if ready["reachable"]:
                 logger.info("Gateway is ready. Open %s to complete IBKR login.", gateway_manager.login_url)
-                from app.services.ibkr_client import ibkr_client
-                authenticated = ibkr_client.authenticate()
-                if authenticated:
-                    logger.info("Gateway API 认证成功，数据接口已就绪。")
-                else:
-                    logger.info("Gateway API 未认证，请在浏览器中登录或配置 IBKR_USERNAME/IBKR_PASSWORD。")
+                logger.info("请在浏览器中打开 %s 完成 IBKR 登录，然后将 x-sess-uuid cookie 通过设置页提交。", gateway_manager.login_url)
             else:
                 logger.warning("Gateway started but not reachable: %s", ready.get("message"))
         else:

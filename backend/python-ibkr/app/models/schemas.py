@@ -9,9 +9,14 @@ class IbkrStatus(BaseModel):
     environment: Literal["paper", "live"]
     connected: bool
     authenticated: bool
+    has_session: bool = False
     message: str
     login_url: str = ""
     updated_at: datetime
+
+
+class GatewaySessionRequest(BaseModel):
+    session_cookie: str
 
 
 class AccountSummary(BaseModel):

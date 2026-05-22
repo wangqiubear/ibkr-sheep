@@ -149,19 +149,36 @@ def _build_http_client() -> httpx.Client:
 class IBKRClient:
     def __init__(self) -> None:
         self._client: httpx.Client | None = None
+        self._session_cookie: str | None = None  # 内存中的 Gateway 会话，不落盘
 
     def _available(self) -> bool:
         return bool(settings.ibkr_api_base_url.strip())
 
+    @property
+    def has_session(self) -> bool:
+        return bool(self._session_cookie)
+
+    def set_gateway_session(self, cookie_value: str) -> None:
+        """设置 Gateway 的 x-sess-uuid 会话 cookie（仅内存）。"""
+        self._session_cookie = cookie_value.strip() or None
+        if self._client is not None:
+            self._client.cookies.set("x-sess-uuid", self._session_cookie, domain="127.0.0.1")
+            logger.info("Gateway 会话已更新。")
+        else:
+            logger.info("Gateway 会话已记录（将在下次请求时生效）。")
+
     def _get_client(self) -> httpx.Client:
         if self._client is None:
             self._client = _build_http_client()
+            if self._session_cookie:
+                self._client.cookies.set("x-sess-uuid", self._session_cookie, domain="127.0.0.1")
         return self._client
 
     def close(self) -> None:
         if self._client is not None:
             self._client.close()
             self._client = None
+        self._session_cookie = None
 
     def _extract_amount(self, value: Any) -> Decimal:
         """IBKR 可能返回裸数字或 {amount, currency} 对象。"""
@@ -176,7 +193,8 @@ class IBKRClient:
     def check_auth_status(self) -> dict[str, Any]:
         """探测 Gateway 连通性与 IBKR 认证状态。
 
-        返回统一结构，login_url 字段指引用户在浏览器完成 IBKR 登录。
+        如果已设置内存会话 cookie，用它来查询认证状态；
+        否则仅做可达性检查，提示用户在浏览器完成 IBKR 登录。
         """
         login_url = gateway_manager.login_url
 
@@ -185,6 +203,7 @@ class IBKRClient:
                 "reachable": False,
                 "authenticated": False,
                 "connected": False,
+                "has_session": self.has_session,
                 "login_url": login_url,
                 "message": "IBKR Gateway URL 未配置，请在 .env 中设置 IBKR_API_BASE_URL。",
             }
@@ -199,6 +218,7 @@ class IBKRClient:
                 "reachable": False,
                 "authenticated": False,
                 "connected": False,
+                "has_session": self.has_session,
                 "login_url": login_url,
                 "message": "无法连接 Gateway，请确认 Gateway 已启动。",
             }
@@ -208,6 +228,7 @@ class IBKRClient:
                 "reachable": False,
                 "authenticated": False,
                 "connected": False,
+                "has_session": self.has_session,
                 "login_url": login_url,
                 "message": f"Gateway 探测异常: {exc}",
             }
@@ -224,15 +245,22 @@ class IBKRClient:
                         "reachable": True,
                         "authenticated": True,
                         "connected": connected,
+                        "has_session": self.has_session,
                         "login_url": login_url,
                         "message": "IBKR 认证已完成，数据接口可用。",
                     }
+                msg = (
+                    "已设置 Gateway 会话但尚未认证，请确认浏览器已登录。"
+                    if self.has_session
+                    else f"请在浏览器中打开 {login_url} 完成 IBKR 登录，然后将 x-sess-uuid cookie 粘贴到设置页。"
+                )
                 return {
                     "reachable": True,
                     "authenticated": False,
                     "connected": False,
+                    "has_session": self.has_session,
                     "login_url": login_url,
-                    "message": f"Gateway 可达，但尚未完成 IBKR 登录。请在浏览器中打开 {login_url} 以完成认证。",
+                    "message": msg,
                 }
         except Exception:
             pass
@@ -241,58 +269,29 @@ class IBKRClient:
             "reachable": True,
             "authenticated": False,
             "connected": False,
+            "has_session": self.has_session,
             "login_url": login_url,
-            "message": f"Gateway 可达，但 IBKR 认证未完成。请在浏览器中打开 {login_url} 完成登录。",
+            "message": f"Gateway 可达。请在浏览器中打开 {login_url} 完成登录，然后将 x-sess-uuid cookie 提交到 /api/ibkr/auth/session。",
         }
 
     def authenticate(self) -> bool:
-        """通过 SSO DHCP 端点在 Gateway 完成程序化认证。
+        """检测当前内存会话是否已在 Gateway 通过认证。
 
-        需要 .env 中配置 IBKR_USERNAME / IBKR_PASSWORD。
-        返回 True 表示认证成功，后续 API 调用将携带已认证会话。
+        如果已通过 set_gateway_session() 设置了会话 cookie，
+        则向 Gateway 查询该会话的认证状态。返回 True 表示可用。
         """
-        if not self._available():
-            return False
-
-        username = settings.ibkr_username.strip()
-        password = settings.ibkr_password.strip()
-        if not username or not password:
-            logger.info("IBKR_USERNAME / IBKR_PASSWORD 未配置，跳过程序化认证。")
+        if not self._available() or not self._session_cookie:
             return False
 
         client = self._get_client()
-
-        # 先检查是否已认证
         try:
-            status_resp = client.get("/v1/api/iserver/auth/status")
-            if status_resp.status_code == 200:
-                data = status_resp.json()
+            resp = client.get("/v1/api/iserver/auth/status")
+            if resp.status_code == 200:
+                data = resp.json()
                 if data.get("authenticated"):
-                    logger.info("Gateway 已认证，无需重新登录。")
                     return True
         except Exception:
             pass
-
-        # 通过 SSO DHCP 认证
-        logger.info("正在通过 SSO DHCP 认证 Gateway...")
-        try:
-            resp = client.post(
-                "/v1/api/iserver/auth/ssodh",
-                json={"username": username, "password": password},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                if data.get("authenticated") or data.get("connected"):
-                    logger.info("SSO DHCP 认证成功。")
-                    return True
-                logger.info("SSO DHCP 返回 200 但未标记为已认证: %s", data)
-            else:
-                logger.warning("SSO DHCP 认证返回 %s: %s", resp.status_code, resp.text[:200])
-        except httpx.ReadTimeout:
-            logger.warning("SSO DHCP 认证超时，请检查网络连接。")
-        except Exception as exc:
-            logger.warning("SSO DHCP 认证异常: %s", exc)
-
         return False
 
     @_retry_on_transient()
