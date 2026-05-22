@@ -20,6 +20,10 @@ table {
   font: inherit;
 }
 
+button {
+  cursor: pointer;
+}
+
 .shell {
   display: grid;
   grid-template-columns: 260px 1fr;
@@ -127,6 +131,29 @@ table {
   gap: 6px;
 }
 
+.navButton {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  padding: 11px 12px;
+  color: #3a3a3c;
+  background: transparent;
+  border-radius: 12px;
+  text-decoration: none;
+  text-align: left;
+}
+
+.navButton span {
+  display: block;
+}
+
+.navButton.active {
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.1);
+}
+
 .nav a {
   display: flex;
   gap: 10px;
@@ -195,8 +222,13 @@ h2 {
 }
 
 .mainGrid {
-  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  grid-template-columns: 1fr;
   margin-bottom: 16px;
+}
+
+.tradeStack {
+  display: grid;
+  gap: 16px;
 }
 
 .fullWidthSection {
@@ -255,6 +287,197 @@ h2 {
 .panelHeader p {
   margin-top: 4px;
   color: #6e6e73;
+  font-size: 13px;
+}
+
+.watchlistMeta {
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  text-align: right;
+}
+
+.watchlistMeta span {
+  color: #6e6e73;
+  font-size: 12px;
+}
+
+.watchlistMeta strong {
+  color: #1d1d1f;
+  font-size: 18px;
+}
+
+.watchlistList {
+  display: grid;
+  gap: 10px;
+}
+
+.watchlistItem {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 14px;
+  background: #fbfbfd;
+  text-align: left;
+  transition: background 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.watchlistItem:hover {
+  background: rgba(0, 122, 255, 0.05);
+  border-color: rgba(0, 122, 255, 0.18);
+}
+
+.watchlistItem.selectedRow {
+  background: rgba(0, 122, 255, 0.11);
+  border-color: rgba(0, 122, 255, 0.22);
+}
+
+.watchlistRank {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.12);
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.watchlistMain {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.watchlistTitleRow,
+.watchlistSubRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.watchlistTitleRow strong {
+  font-size: 17px;
+  color: #1d1d1f;
+}
+
+.watchlistTitleRow span {
+  padding: 2px 8px;
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.08);
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.watchlistSubRow span {
+  color: #6e6e73;
+  font-size: 13px;
+}
+
+.watchlistValue {
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  text-align: right;
+}
+
+.watchlistValue span {
+  color: #6e6e73;
+  font-size: 12px;
+}
+
+.watchlistValue strong {
+  color: #1d1d1f;
+  font-size: 15px;
+}
+
+.watchlistChevron {
+  color: #007aff;
+}
+
+.holdingsTable {
+  display: grid;
+  gap: 8px;
+}
+
+.holdingsHead,
+.holdingsRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) 0.6fr 0.9fr 0.9fr 0.7fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.holdingsHead {
+  padding: 0 4px 4px;
+  color: #6e6e73;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.holdingsRow {
+  width: 100%;
+  padding: 12px 4px;
+  border: 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 160ms ease, transform 160ms ease;
+}
+
+.holdingsRow:hover {
+  background: rgba(0, 122, 255, 0.06);
+}
+
+.holdingsRow.selectedRow {
+  background: rgba(0, 122, 255, 0.11);
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.inlineChartPanel {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 14px 0;
+  padding: 14px;
+  border: 1px solid rgba(0, 122, 255, 0.14);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.05), rgba(255, 255, 255, 0.98));
+}
+
+.inlineChartHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.inlineChartHeader strong {
+  display: block;
+  color: #1d1d1f;
+  font-size: 16px;
+}
+
+.inlineChartHeader span {
+  display: block;
+  margin-top: 4px;
+  color: #6e6e73;
+  font-size: 12px;
+}
+
+.holdingsRow strong {
+  color: #1d1d1f;
+  font-size: 15px;
+}
+
+.holdingsRow span {
+  color: #3a3a3c;
   font-size: 13px;
 }
 
@@ -359,6 +582,40 @@ h2 {
   gap: 10px;
 }
 
+.ruleList {
+  display: grid;
+  gap: 10px;
+}
+
+.ruleRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 12px;
+  background: #fbfbfd;
+}
+
+.ruleRow strong {
+  color: #1d1d1f;
+  font-size: 15px;
+}
+
+.ruleRow span {
+  color: #6e6e73;
+  font-size: 13px;
+}
+
+.ruleState {
+  padding: 4px 8px;
+  color: #8e8e93;
+  background: #f2f2f7;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
 .orderRow,
 .logRow {
   border: 1px solid rgba(0, 0, 0, 0.06);
@@ -450,6 +707,16 @@ th {
     grid-template-columns: 1fr;
   }
 
+  .tradeStack {
+    gap: 12px;
+  }
+
+  .watchlistMeta,
+  .watchlistValue {
+    justify-items: start;
+    text-align: left;
+  }
+
   .topbar {
     display: grid;
     gap: 12px;
@@ -482,8 +749,37 @@ th {
     display: grid;
   }
 
+  .watchlistItem {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .watchlistChevron,
+  .watchlistValue {
+    display: none;
+  }
+
+  .holdingsHead {
+    display: none;
+  }
+
+  .holdingsRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 12px 0;
+  }
+
+  .inlineChartHeader {
+    display: grid;
+    gap: 10px;
+  }
+
   .orderRow {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ruleRow {
+    grid-template-columns: 1fr;
+    justify-items: start;
   }
 
   table {

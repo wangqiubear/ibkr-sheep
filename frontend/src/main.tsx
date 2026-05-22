@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -10,9 +10,43 @@ import {
   MousePointerClick,
   Settings,
   ShieldCheck,
+  TrendingUp,
   WalletCards
 } from "lucide-react";
 import "./styles.css";
+
+type ViewKey = "trade" | "watchlist" | "market" | "orders" | "rules" | "settings";
+
+type QuoteData = {
+  contract_id: string;
+  symbol: string;
+  last_price: number | string;
+  bid_price?: number | string;
+  ask_price?: number | string;
+  open_price?: number | string;
+  high_price?: number | string;
+  low_price?: number | string;
+  previous_close?: number | string;
+  change_percent?: number | string;
+  volume?: number | string;
+  source_updated_at?: string;
+};
+
+type HoldingBase = {
+  symbol: string;
+  type: "STK" | "ETF";
+  qty: number;
+  avgCost: number;
+};
+
+type HoldingRow = HoldingBase & {
+  contractId?: string;
+  price?: number;
+  marketValue?: number;
+  unrealizedPnl?: number;
+  changePercent?: number;
+  updatedAt?: string;
+};
 
 const account = {
   id: "DU0000000",
@@ -24,14 +58,15 @@ const account = {
   updatedAt: "2026-05-14 09:30"
 };
 
-const positions = [
-  { symbol: "AAPL", type: "STK", qty: 10, price: "$191.12", value: "$1,911.20", pnl: "+$59.20" },
-  { symbol: "SPY", type: "ETF", qty: 5, price: "$522.40", value: "$2,612.00", pnl: "+$62.00" }
+const watchlistBase: HoldingBase[] = [
+  { symbol: "WDC", type: "STK", qty: 12, avgCost: 59.25 },
+  { symbol: "IREN", type: "STK", qty: 40, avgCost: 8.40 },
+  { symbol: "MSTR", type: "STK", qty: 2, avgCost: 1650.0 }
 ];
 
 const orders = [
-  { id: "readonly-1", symbol: "AAPL", side: "BUY", status: "Filled", mode: "只读", updatedAt: "09:28" },
-  { id: "readonly-2", symbol: "SPY", side: "SELL", status: "Submitted", mode: "只读", updatedAt: "09:21" }
+  { id: "readonly-1", symbol: "WDC", side: "BUY", status: "Filled", mode: "只读", updatedAt: "09:28" },
+  { id: "readonly-2", symbol: "IREN", side: "SELL", status: "Submitted", mode: "只读", updatedAt: "09:21" }
 ];
 
 const logs = [
@@ -42,9 +77,30 @@ const logs = [
 
 const candles = Array.from({ length: 34 }, (_, index) => {
   const height = 34 + ((index * 17) % 92);
-  const positive = index % 4 !== 0;
-  return { height, positive };
+  return { height, positive: index % 4 !== 0 };
 });
+
+const navItems: Array<{ key: ViewKey; label: string; icon: React.ReactNode }> = [
+  { key: "trade", label: "交易", icon: <Activity size={18} /> },
+  { key: "watchlist", label: "自选列表", icon: <BriefcaseBusiness size={18} /> },
+  { key: "market", label: "行情与板块", icon: <BarChart3 size={18} /> },
+  { key: "orders", label: "订单状态", icon: <Clock size={18} /> },
+  { key: "rules", label: "交易规则", icon: <TrendingUp size={18} /> },
+  { key: "settings", label: "设置", icon: <Settings size={18} /> }
+];
+
+function toNumber(value: unknown): number {
+  if (value == null || value === "") {
+    return 0;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatUsd(value: number | string | undefined): string {
+  const numeric = toNumber(value);
+  return `$${numeric.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 function App() {
   const [loggedIn, setLoggedIn] = useState(false);
@@ -68,7 +124,7 @@ function LoginScreen(props: { onLogin: () => void }) {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      setMessage("登录成功，进入信息展示面板。");
+      setMessage("登录成功，进入交易页。");
       props.onLogin();
     } catch {
       setMessage("后端未连接，已使用前端 Debug 模式进入。");
@@ -96,7 +152,9 @@ function LoginScreen(props: { onLogin: () => void }) {
             onChange={(event) => setPassword(event.target.value)}
           />
         </label>
-        <button className="primaryButton" type="submit">进入控制台</button>
+        <button className="primaryButton" type="submit">
+          进入交易页
+        </button>
         <p className="hint">{message}</p>
       </form>
     </main>
@@ -104,8 +162,9 @@ function LoginScreen(props: { onLogin: () => void }) {
 }
 
 function Dashboard() {
-  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
-  const selectedPosition = positions.find((item) => item.symbol === selectedSymbol) ?? null;
+  const [activeView, setActiveView] = useState<ViewKey>("trade");
+  const currentView = navItems.find((item) => item.key === activeView) ?? navItems[0];
+  const { rows, loading } = useLiveHoldings();
 
   return (
     <main className="shell">
@@ -118,164 +177,354 @@ function Dashboard() {
           </div>
         </div>
         <nav className="nav">
-          <a className="active"><Activity size={18} /> 控制台</a>
-          <a><BriefcaseBusiness size={18} /> 持仓</a>
-          <a><BarChart3 size={18} /> 行情与 K 线</a>
-          <a><Clock size={18} /> 订单状态</a>
-          <a><Settings size={18} /> 设置</a>
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`navButton ${item.key === activeView ? "active" : ""}`}
+              onClick={() => setActiveView(item.key)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
         </nav>
       </aside>
 
       <section className="content">
         <header className="topbar">
           <div>
-            <p className="eyebrow">PC Web 优先 · 信息展示阶段</p>
-            <h1>账户信息展示</h1>
+            <p className="eyebrow">PC Web 优先 · {currentView.label} 页</p>
+            <h1>{currentView.label}</h1>
           </div>
           <div className="status">IBKR Paper 占位连接</div>
         </header>
 
-        <section className="metricGrid">
-          <Metric label="净清算价值" value={account.net} icon={<WalletCards size={18} />} />
-          <Metric label="现金余额" value={account.cash} icon={<Database size={18} />} />
-          <Metric label="购买力" value={account.buyingPower} icon={<Activity size={18} />} />
-          <Metric label="持仓总盈亏" value={account.unrealized} positive icon={<BriefcaseBusiness size={18} />} />
-          <Metric label="当日盈亏" value={account.pnl} positive icon={<BarChart3 size={18} />} />
-        </section>
-
-        <section className="mainGrid">
-          <div className="panel">
-            <div className="panelHeader">
-              <div>
-                <h2>当前持仓</h2>
-                <p>点击任意持仓后，在右侧查看对应 K 线预览</p>
-              </div>
-            </div>
-            <table className="positionsTable">
-              <thead>
-                <tr>
-                  <th>代码</th>
-                  <th>类型</th>
-                  <th>数量</th>
-                  <th>价格</th>
-                  <th>市值</th>
-                  <th>未实现盈亏</th>
-                </tr>
-              </thead>
-              <tbody>
-                {positions.map((item) => (
-                  <tr
-                    key={item.symbol}
-                    className={item.symbol === selectedSymbol ? "selectedRow" : ""}
-                    onClick={() => setSelectedSymbol(item.symbol)}
-                  >
-                    <td>{item.symbol}</td>
-                    <td>{item.type}</td>
-                    <td>{item.qty}</td>
-                    <td>{item.price}</td>
-                    <td>{item.value}</td>
-                    <td className="positive">{item.pnl}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="panel chartPanel">
-            <div className="panelHeader">
-              <div>
-                <h2>{selectedPosition ? `${selectedPosition.symbol} K 线预览` : "K 线预览"}</h2>
-                <p>
-                  {selectedPosition
-                    ? "当前为前端 mock 图形，占位等待 Go 聚合链路接入"
-                    : "点击左侧持仓中的股票或 ETF 后显示预览"}
-                </p>
-              </div>
-              {selectedPosition ? (
-                <div className="segmented" aria-label="K 线周期">
-                  <button className="selected">1D</button>
-                  <button>1W</button>
-                  <button>1M</button>
-                </div>
-              ) : null}
-            </div>
-
-            {selectedPosition ? (
-              <div className="chart" aria-label={`${selectedPosition.symbol} mock K 线图`}>
-                {candles.map((item, index) => (
-                  <span
-                    key={index}
-                    className={item.positive ? "candle up" : "candle down"}
-                    style={{ height: `${item.height}px` }}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="emptyState">
-                <MousePointerClick size={28} />
-                <strong>等待选择持仓</strong>
-                <span>从左侧点击一只股票后，这里会出现对应的 K 线预览。</span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        <section className="fullWidthSection">
-          <div className="panel">
-            <div className="panelHeader">
-              <div>
-                <h2>订单状态</h2>
-                <p>第三层保持只读展示，当前不提供交易执行能力</p>
-              </div>
-            </div>
-            <div className="orderList">
-              {orders.map((item) => (
-                <div className="orderRow" key={item.id}>
-                  <span>{item.symbol}</span>
-                  <span>{item.side}</span>
-                  <span>{item.status}</span>
-                  <span>{item.mode}</span>
-                  <span>{item.updatedAt}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="fullWidthSection">
-          <div className="panel">
-            <div className="panelHeader">
-              <div>
-                <h2>本次会话</h2>
-                <p>后续接入用户操作日志</p>
-              </div>
-            </div>
-            <div className="logList">
-              {logs.map((item) => (
-                <div className="logRow" key={item}>{item}</div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="fullWidthSection">
-          <div className="panel safetyPanel">
-            <div className="panelHeader">
-              <div>
-                <h2>阶段边界</h2>
-                <p>第一阶段只展示信息，不提供真实下单路径</p>
-              </div>
-              <ShieldCheck size={21} />
-            </div>
-            <div className="disabledActions">
-              <button disabled><Lock size={16} /> 交易提交已禁用</button>
-              <button disabled><Lock size={16} /> 条件单创建已禁用</button>
-              <button disabled><Lock size={16} /> 自动规则执行已禁用</button>
-            </div>
-          </div>
-        </section>
+        {activeView === "trade" ? <TradePage rows={rows} loading={loading} /> : null}
+        {activeView === "watchlist" ? <WatchlistPage rows={rows} loading={loading} /> : null}
+        {activeView === "market" ? <MarketPage /> : null}
+        {activeView === "orders" ? <OrdersPage /> : null}
+        {activeView === "rules" ? <RulesPage /> : null}
+        {activeView === "settings" ? <SettingsPage /> : null}
       </section>
     </main>
+  );
+}
+
+function useLiveHoldings() {
+  const [rows, setRows] = useState<HoldingRow[]>(
+    watchlistBase.map((item) => ({
+      ...item,
+      price: item.avgCost,
+      marketValue: item.qty * item.avgCost,
+      unrealizedPnl: 0,
+      changePercent: 0
+    }))
+  );
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function refresh() {
+      setLoading(true);
+      const nextRows = await Promise.all(
+        watchlistBase.map(async (base) => {
+          try {
+            const searchResponse = await fetch(`/api/contracts/search?q=${encodeURIComponent(base.symbol)}`);
+            const searchJson = await searchResponse.json();
+            const searchRows: Array<{ contract_id?: string; symbol?: string }> = searchJson?.data ?? [];
+            const contract = searchRows.find((item) => item.symbol === base.symbol) ?? searchRows[0];
+            const contractId = contract?.contract_id ?? base.symbol;
+
+            const quoteResponse = await fetch(
+              `/api/market-data/${encodeURIComponent(contractId)}/quote?symbol=${encodeURIComponent(base.symbol)}`
+            );
+            const quoteJson = await quoteResponse.json();
+            const quote = quoteJson?.data as QuoteData | undefined;
+
+            if (quote && quote.last_price != null) {
+              const price = toNumber(quote.last_price);
+              const marketValue = price * base.qty;
+              const unrealizedPnl = (price - base.avgCost) * base.qty;
+              return {
+                ...base,
+                contractId,
+                price,
+                marketValue,
+                unrealizedPnl,
+                changePercent: toNumber(quote.change_percent),
+                updatedAt: quote.source_updated_at
+              };
+            }
+          } catch {
+            // Fallback below.
+          }
+
+          const fallbackPrice = base.avgCost;
+          return {
+            ...base,
+            price: fallbackPrice,
+            marketValue: fallbackPrice * base.qty,
+            unrealizedPnl: 0,
+            changePercent: 0
+          };
+        })
+      );
+
+      if (!cancelled) {
+        setRows(nextRows);
+        setLoading(false);
+      }
+    }
+
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  return { rows, loading };
+}
+
+function TradePage(props: { rows: HoldingRow[]; loading: boolean }) {
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const totalMarketValue = useMemo(
+    () => props.rows.reduce((sum, item) => sum + (item.marketValue ?? 0), 0),
+    [props.rows]
+  );
+
+  return (
+    <>
+      <section className="metricGrid">
+        <Metric label="净清算价值" value={account.net} icon={<WalletCards size={18} />} />
+        <Metric label="现金余额" value={account.cash} icon={<Database size={18} />} />
+        <Metric label="购买力" value={account.buyingPower} icon={<Activity size={18} />} />
+        <Metric label="持仓总盈亏" value={account.unrealized} positive icon={<BriefcaseBusiness size={18} />} />
+        <Metric label="当日盈亏" value={account.pnl} positive icon={<BarChart3 size={18} />} />
+      </section>
+
+      <section className="mainGrid">
+        <div className="panel holdingsPanel">
+          <div className="panelHeader">
+            <div>
+              <h2>持仓</h2>
+              <p>交易区展示持仓明细，点击某一行后在其下方展开 K 线。</p>
+            </div>
+            <div className="watchlistMeta">
+              <span>{props.loading ? "更新中" : "数量"}</span>
+              <strong>
+                {props.rows.length}
+                {" / "}
+                {formatUsd(totalMarketValue)}
+              </strong>
+            </div>
+          </div>
+
+          <div className="holdingsTable">
+            <div className="holdingsHead">
+              <span>标的</span>
+              <span>数量</span>
+              <span>价格</span>
+              <span>市值</span>
+              <span>盈亏</span>
+            </div>
+            {props.rows.map((item) => {
+              const selected = item.symbol === selectedSymbol;
+
+              return (
+                <React.Fragment key={item.symbol}>
+                  <button
+                    type="button"
+                    className={`holdingsRow ${selected ? "selectedRow" : ""}`}
+                    onClick={() => setSelectedSymbol(selected ? null : item.symbol)}
+                  >
+                    <strong>{item.symbol}</strong>
+                    <span>{item.qty}</span>
+                    <span>{formatUsd(item.price)}</span>
+                    <span>{formatUsd(item.marketValue)}</span>
+                    <span className={(item.unrealizedPnl ?? 0) >= 0 ? "positive" : "negative"}>
+                      {item.unrealizedPnl != null ? formatUsd(item.unrealizedPnl) : "--"}
+                    </span>
+                  </button>
+
+                  {selected ? (
+                    <div className="inlineChartPanel">
+                      <div className="inlineChartHeader">
+                        <div>
+                          <strong>{item.symbol} K 线预览</strong>
+                          <span>点击其他持仓会切换展开位置。</span>
+                        </div>
+                        <div className="segmented" aria-label="K 线周期">
+                          <button className="selected">1D</button>
+                          <button>1W</button>
+                          <button>1M</button>
+                        </div>
+                      </div>
+                      <div className="chart" aria-label={`${item.symbol} mock K 线图`}>
+                        {candles.map((candle, index) => (
+                          <span
+                            key={index}
+                            className={candle.positive ? "candle up" : "candle down"}
+                            style={{ height: `${candle.height}px` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function WatchlistPage(props: { rows: HoldingRow[]; loading: boolean }) {
+  return (
+    <section className="fullWidthSection">
+      <div className="panel">
+        <div className="panelHeader">
+          <div>
+            <h2>自选列表</h2>
+            <p>当前自选为 WDC、IREN、MSTR，并通过接口拉取实时股价。</p>
+          </div>
+          <div className="watchlistMeta">
+            <span>{props.loading ? "更新中" : "已刷新"}</span>
+            <strong>{props.rows.length} 只</strong>
+          </div>
+        </div>
+        <div className="watchlistList">
+          {props.rows.map((item) => (
+            <div className="watchlistItem static" key={item.symbol}>
+              <div className="watchlistRank">{item.symbol.slice(0, 1)}</div>
+              <div className="watchlistMain">
+                <div className="watchlistTitleRow">
+                  <strong>{item.symbol}</strong>
+                  <span>{item.type}</span>
+                </div>
+                <div className="watchlistSubRow">
+                  <span>{item.qty} shares</span>
+                  <span>{formatUsd(item.price)}</span>
+                  <span className={(item.unrealizedPnl ?? 0) >= 0 ? "positive" : "negative"}>
+                    {item.unrealizedPnl != null ? formatUsd(item.unrealizedPnl) : "--"}
+                  </span>
+                </div>
+              </div>
+              <div className="watchlistValue">
+                <span>市值</span>
+                <strong>{formatUsd(item.marketValue)}</strong>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function MarketPage() {
+  return (
+    <section className="fullWidthSection">
+      <div className="panel">
+        <div className="panelHeader">
+          <div>
+            <h2>行情与板块</h2>
+            <p>后续这里放行情列表、板块热度和图表入口。</p>
+          </div>
+        </div>
+        <div className="emptyState">
+          <MousePointerClick size={28} />
+          <strong>行情与板块占位</strong>
+          <span>后续在这里放行情列表、板块热度和图表入口。</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function OrdersPage() {
+  return (
+    <section className="fullWidthSection">
+      <div className="panel">
+        <div className="panelHeader">
+          <div>
+            <h2>订单状态</h2>
+            <p>这个页面单独展示订单状态，不出现在交易页。</p>
+          </div>
+        </div>
+        <div className="orderList">
+          {orders.map((item) => (
+            <div className="orderRow" key={item.id}>
+              <span>{item.symbol}</span>
+              <span>{item.side}</span>
+              <span>{item.status}</span>
+              <span>{item.mode}</span>
+              <span>{item.updatedAt}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RulesPage() {
+  return (
+    <section className="fullWidthSection">
+      <div className="panel">
+        <div className="panelHeader">
+          <div>
+            <h2>交易规则</h2>
+            <p>规则入口保留，但不会在交易页直接展示。</p>
+          </div>
+        </div>
+        <div className="ruleList">
+          <div className="ruleRow">
+            <strong>规则 A</strong>
+            <span>趋势过滤 · 仅显示信号</span>
+            <span className="ruleState">已禁用</span>
+          </div>
+          <div className="ruleRow">
+            <strong>规则 B</strong>
+            <span>均线交叉 · 仅显示信号</span>
+            <span className="ruleState">已禁用</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function SettingsPage() {
+  return (
+    <section className="fullWidthSection">
+      <div className="panel safetyPanel">
+        <div className="panelHeader">
+          <div>
+            <h2>设置</h2>
+            <p>这里后续放环境、权限、日志导出和阶段配置。</p>
+          </div>
+          <ShieldCheck size={21} />
+        </div>
+        <div className="disabledActions">
+          <button disabled>
+            <Lock size={16} /> 交易提交已禁用
+          </button>
+          <button disabled>
+            <Lock size={16} /> 条件单创建已禁用
+          </button>
+          <button disabled>
+            <Lock size={16} /> 自动规则执行已禁用
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 
