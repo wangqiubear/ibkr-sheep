@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     ibkr_api_base_url: str = Field(default="", alias="IBKR_API_BASE_URL")
     ibkr_api_timeout_seconds: float = Field(default=15.0, alias="IBKR_API_TIMEOUT_SECONDS")
 
+    go_analysis_base_url: str = Field(default="http://127.0.0.1:8010", alias="GO_ANALYSIS_BASE_URL")
+    go_analysis_timeout_seconds: float = Field(default=10.0, alias="GO_ANALYSIS_TIMEOUT_SECONDS")
+
     ibkr_gateway_port: int = Field(default=5000, alias="IBKR_GATEWAY_PORT")
     ibkr_gateway_startup_timeout: float = Field(default=60.0, alias="IBKR_GATEWAY_STARTUP_TIMEOUT")
     ibkr_gateway_health_interval: float = Field(default=2.0, alias="IBKR_GATEWAY_HEALTH_INTERVAL")

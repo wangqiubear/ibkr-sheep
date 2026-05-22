@@ -24,6 +24,13 @@ class AccountSummary(BaseModel):
     net_liquidation: Decimal
     cash_balance: Decimal
     buying_power: Decimal
+    available_funds: Decimal = Decimal("0")
+    excess_liquidity: Decimal = Decimal("0")
+    equity_with_loan: Decimal = Decimal("0")
+    gross_position_value: Decimal = Decimal("0")
+    init_margin_req: Decimal = Decimal("0")
+    maint_margin_req: Decimal = Decimal("0")
+    sma: Decimal = Decimal("0")
     margin_used: Decimal
     day_pnl: Decimal
     unrealized_pnl: Decimal
@@ -44,7 +51,7 @@ class Position(BaseModel):
     unrealized_pnl: Decimal
     day_pnl: Decimal
     currency: str
-    source_updated_at: datetime
+    source_updated_at: datetime | None = None
 
 
 class Quote(BaseModel):

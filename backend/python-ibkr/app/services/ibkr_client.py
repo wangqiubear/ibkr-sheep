@@ -316,7 +316,10 @@ class IBKRClient:
 
     @_retry_on_transient()
     def account_summary(self, account_id: str) -> dict[str, Any] | None:
-        """从 IBKR 获取账户摘要。"""
+        """从 IBKR 获取账户摘要。
+
+        IBKR v1 API 返回格式为每字段 {amount, currency, value, ...}。
+        """
         if not self._available():
             return None
 
@@ -326,24 +329,48 @@ class IBKRClient:
         if not isinstance(data, dict):
             return None
 
-        net_liq = self._extract_amount(data.get("netLiquidation", data.get("net_liquidation")))
-        cash = self._extract_amount(data.get("cashBalance", data.get("cash_balance")))
-        buying_power = self._extract_amount(data.get("buyingPower", data.get("buying_power")))
-        margin = self._extract_amount(data.get("marginUsed", data.get("margin_used")))
-        day_pnl = self._extract_amount(data.get("dayPnl", data.get("day_pnl")))
-        unrealized = self._extract_amount(data.get("unrealizedPnl", data.get("unrealized_pnl")))
-        realized = self._extract_amount(data.get("realizedPnl", data.get("realized_pnl")))
+        def _field_amount(key: str) -> Decimal:
+            field = data.get(key)
+            if isinstance(field, dict):
+                return _to_decimal(field.get("amount", 0))
+            return Decimal("0")
 
+        def _field_currency(key: str, default: str = "USD") -> str:
+            field = data.get(key)
+            if isinstance(field, dict):
+                return str(field.get("currency") or default)
+            return default
+
+        net_liq = _field_amount("netliquidation")
+        cash = _field_amount("totalcashvalue")
+        buying_power = _field_amount("buyingpower")
+        available = _field_amount("availablefunds")
+        excess_liq = _field_amount("excessliquidity")
+        equity_with_loan = _field_amount("equitywithloanvalue")
+        gross_position = _field_amount("grosspositionvalue")
+        init_margin = _field_amount("initmarginreq")
+        maint_margin = _field_amount("maintmarginreq")
+        sma = _field_amount("sma")
+        currency = _field_currency("netliquidation")
+
+        # P&L 通过计算得出（IBKR v1 summary 不直接提供）
         return {
             "account_id": account_id,
             "net_liquidation": net_liq,
             "cash_balance": cash,
             "buying_power": buying_power,
-            "margin_used": margin,
-            "day_pnl": day_pnl,
-            "unrealized_pnl": unrealized,
-            "realized_pnl": realized,
-            "currency": data.get("currency", "USD"),
+            "available_funds": available,
+            "excess_liquidity": excess_liq,
+            "equity_with_loan": equity_with_loan,
+            "gross_position_value": gross_position,
+            "init_margin_req": init_margin,
+            "maint_margin_req": maint_margin,
+            "sma": sma,
+            "margin_used": Decimal("0"),
+            "day_pnl": Decimal("0"),
+            "unrealized_pnl": Decimal("0"),
+            "realized_pnl": Decimal("0"),
+            "currency": currency,
             "source_updated_at": datetime.now(tz=UTC),
         }
 
@@ -438,7 +465,7 @@ class IBKRClient:
             "/v1/api/iserver/marketdata/snapshot",
             params={
                 "conids": contract_id,
-                "fields": "31,84,86,88",
+                "fields": "31,84,86,88,7295",
             },
         )
         response.raise_for_status()
@@ -477,7 +504,8 @@ class IBKRClient:
         last_decimal = _to_decimal(last_price)
         bid_decimal = _to_decimal(bid_price)
         ask_decimal = _to_decimal(ask_price)
-        prev_close = item.get("close") or item.get("previousClose") or item.get("prevClose")
+        # IBKR field 7295 = previous close (unadjusted)
+        prev_close = item.get("7295") or item.get("close") or item.get("previousClose") or item.get("prevClose")
         prev_close_decimal = _to_decimal(prev_close) if prev_close is not None else last_decimal
 
         return {
